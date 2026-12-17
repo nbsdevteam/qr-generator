@@ -11,8 +11,21 @@ import { KEYS, loadRecentColors, writeJson } from './lib/storage';
 
 // The barcode encoder is large, so its page loads the first time it is opened.
 const BarcodePage = lazy(() => import('./components/barcode/BarcodePage').then((m) => ({ default: m.BarcodePage })));
+// Rack-label sheets (#/labels): a separate print page, loaded only when opened.
+const LabelsApp = lazy(() => import('./components/labels/LabelsApp').then((m) => ({ default: m.LabelsApp })));
 
 export function App() {
+  if (/^#\/?labels\b/.test(window.location.hash)) {
+    return (
+      <Suspense fallback={<p className="px-6 py-16 text-center text-sm">…</p>}>
+        <LabelsApp />
+      </Suspense>
+    );
+  }
+  return <MainApp />;
+}
+
+function MainApp() {
   // Opened inside the NBS portal: show only the designer for that one link.
   const [embed] = useState(() => (wantsEmbed() ? { params: readEmbedParams() } : null));
   if (embed) return embed.params ? <EmbedApp params={embed.params} /> : <EmbedError />;
