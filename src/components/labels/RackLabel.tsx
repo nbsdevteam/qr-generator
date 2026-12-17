@@ -22,7 +22,8 @@ import '@fontsource/alexandria/800.css';
 import '@fontsource-variable/noto-sans-arabic/wdth.css';
 import { Fragment } from 'react';
 
-export type RackDesign = 'A' | 'B' | 'C' | 'D';
+/** A–D: the designer's directions. P: plain QR + clear product photo (earlier suggestion «ج»). */
+export type RackDesign = 'A' | 'B' | 'C' | 'D' | 'P';
 
 export interface RackData {
   code: string;
@@ -553,18 +554,70 @@ function DesignD({ d }: { d: RackData }) {
   );
 }
 
+/* ------------------------------------------------------------------ P — plain QR + clear photo */
+
+function DesignP({ d, photo }: { d: RackData; photo?: string | null }) {
+  const num = numOf(d);
+  const R = 92.4;
+  const photoX = 41.8;
+  const photoW = 21;
+  const L = photo ? photoX + photoW + 2 : 42.5;
+  const W = R - L;
+  const unitF = F(PLEX, 700, 14);
+  const codeF = F(PLEX, 700, 11.5);
+  const codeW = Math.min(widthMm(d.code, codeF), W);
+  const modelF = F(PLEX, 600, 9);
+  const inlineModel = !hasArabic(d.model) && codeW + 1.5 + widthMm(d.model, modelF) <= W;
+  const yCode = num ? 22.6 : 17.2;
+  const yDesc = inlineModel ? yCode + 5.2 : yCode + 9.2;
+  const maxLines = Math.max(1, Math.floor((37.6 - yDesc) / 4.2) + 1);
+  const desc = d.desc ? wrap(d.desc, F(PLEX, 500, 9.5), W, maxLines, 7.5) : { lines: [] as string[], pt: 9.5 };
+  const labelF = F(PLEX, 500, 8.6);
+  const labelW = widthMm('الباركود:', labelF);
+  return (
+    <>
+      {photo && <image href={photo} x={photoX} y={2} width={photoW} height={41} preserveAspectRatio="xMidYMid slice" />}
+      <Txt x={R} y={9.6} font={unitF} align="right" text={num ? `${d.unitLabel} ${num}` : d.unitLabel} maxW={W} />
+      {num && <Txt x={R} y={15.6} font={unitF} align="right" text="قطعة" />}
+      <Txt x={R} y={yCode} font={codeF} align="right" rtl={false} text={d.code} maxW={W} />
+      {inlineModel ? (
+        <Txt x={R - codeW - 1.5} y={yCode} font={modelF} align="right" rtl={false} fill={TEAL} text={d.model} />
+      ) : (
+        <Txt x={R} y={yCode + 4.4} font={F(PLEX, 600, 8.5)} align="right" fill={TEAL} runs={modelRuns(d.model)} maxW={W} />
+      )}
+      {desc.lines.map((l, i) => (
+        <Txt key={i} x={R} y={yDesc + i * 4.2} font={F(PLEX, 500, desc.pt)} align="right" fill="#333" runs={digitRuns(l)} maxW={W} />
+      ))}
+      <Txt x={R} y={41.6} font={labelF} align="right" fill="#555" text="الباركود:" />
+      <Txt x={R - labelW - 1} y={41.6} font={F(MONO, 600, 8.6)} align="right" rtl={false} fill="#555" text={d.barcode} maxW={W - labelW - 1} />
+    </>
+  );
+}
+
 /* ------------------------------------------------------------------ label */
 
-export function RackLabel({ design, d, qrUrl }: { design: RackDesign; d: RackData; qrUrl?: string }) {
+export function RackLabel({ design, d, qrUrl, photo }: { design: RackDesign; d: RackData; qrUrl?: string; photo?: string | null }) {
+  // Design P uses a slightly smaller plain QR, centred in the label height.
+  const q = design === 'P' ? { x: 2.5, y: 4, s: 37 } : { x: 2.5, y: 2.5, s: 40 };
   return (
     <svg className="rack" xmlns="http://www.w3.org/2000/svg" width="95mm" height="45mm" viewBox="0 0 95 45">
       <rect width={95} height={45} fill={WHITE} />
       {qrUrl ? (
-        <image href={qrUrl} x={2.5} y={2.5} width={40} height={40} preserveAspectRatio="xMidYMid meet" />
+        <image href={qrUrl} x={q.x} y={q.y} width={q.s} height={q.s} preserveAspectRatio="xMidYMid meet" />
       ) : (
-        <rect x={2.5} y={2.5} width={40} height={40} fill="#EEF1F5" />
+        <rect x={q.x} y={q.y} width={q.s} height={q.s} fill="#EEF1F5" />
       )}
-      {design === 'A' ? <DesignA d={d} /> : design === 'B' ? <DesignB d={d} /> : design === 'C' ? <DesignC d={d} /> : <DesignD d={d} />}
+      {design === 'A' ? (
+        <DesignA d={d} />
+      ) : design === 'B' ? (
+        <DesignB d={d} />
+      ) : design === 'C' ? (
+        <DesignC d={d} />
+      ) : design === 'D' ? (
+        <DesignD d={d} />
+      ) : (
+        <DesignP d={d} photo={photo} />
+      )}
     </svg>
   );
 }

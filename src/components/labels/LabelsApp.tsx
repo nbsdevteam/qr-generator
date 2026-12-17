@@ -44,7 +44,11 @@ interface Manifest {
 
 /** ok = image code passed as is; fixed = passed after auto-fix; plain = no photo / image failed. */
 type Verdict = 'ok' | 'fixed' | 'plain' | 'fail';
-type Layout = RackDesign | 'compare' | 'square';
+/** img = QR drawn over the item photo; plain = black QR (design P shows the photo beside it). */
+type Mode = 'img' | 'plain';
+/** mix = test sheet: per item, A + B + D + P for every unit. */
+type Layout = RackDesign | 'compare' | 'square' | 'mix';
+type Entry = { l: LabelItem; design: RackDesign | 'square' };
 
 interface Rendered {
   url: string;
@@ -95,8 +99,8 @@ function toUrl(canvas: HTMLCanvasElement): Promise<string> {
   });
 }
 
-async function renderLabel(l: LabelItem): Promise<Rendered> {
-  if (l.photo) {
+async function renderLabel(l: LabelItem, mode: Mode): Promise<Rendered> {
+  if (mode === 'img' && l.photo) {
     try {
       const img = await loadImage(l.photo);
       const design: QrDesign = { ...IMAGE_DESIGN, background: { ...IMAGE_DESIGN.background, src: l.photo } };
@@ -117,6 +121,23 @@ async function renderLabel(l: LabelItem): Promise<Rendered> {
 }
 
 const keyOf = (l: LabelItem): string => `${l.code}|${l.unit}|${l.payload}`;
+const rkey = (l: LabelItem, m: Mode): string => `${keyOf(l)}|${m}`;
+const modeOf = (design: RackDesign | 'square'): Mode => (design === 'P' ? 'plain' : 'img');
+const modesFor = (layout: Layout): Mode[] =>
+  layout === 'mix' ? ['img', 'plain'] : layout === 'compare' ? ['img'] : [modeOf(layout)];
+const UNIT_ORDER = ['كارتون', 'درزن', 'قطعه'];
+const MIX_PAIRS: Array<[RackDesign, RackDesign]> = [
+  ['A', 'B'],
+  ['D', 'P'],
+];
+const LAYOUTS: Layout[] = ['compare', 'mix', 'A', 'B', 'C', 'D', 'P', 'square'];
+
+/** #/labels?codes=S00004,S00056&layout=mix&auto=1 (used for unattended PDF export). */
+function hashParams(): URLSearchParams {
+  const h = window.location.hash;
+  const i = h.indexOf('?');
+  return new URLSearchParams(i >= 0 ? h.slice(i + 1) : '');
+}
 const toRack = (l: LabelItem): RackData => ({
   code: l.code,
   model: l.name.replace(/\s+/g, ' ').trim(),
@@ -137,9 +158,14 @@ export function LabelsApp() {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fontsReady, setFontsReady] = useState(false);
-  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [settings, setSettings] = useState<Settings>(() => {
+    const s = loadSettings();
+    const lay = hashParams().get('layout') as Layout | null;
+    return lay && LAYOUTS.includes(lay) ? { ...s, layout: lay } : s;
+  });
   const [unit, setUnit] = useState('all');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => (hashParams().get('codes') ?? '').replace(/,/g, ' '));
+  const [autoRun, setAutoRun] = useState(() => hashParams().get('auto') === '1');
   const [rendered, setRendered] = useState<Map<string, Rendered>>(new Map());
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const stopRef = useRef(false);
@@ -187,34 +213,62 @@ export function LabelsApp() {
     return { labelW, labelH, cols, rows, perPage: cols * rows };
   }, [settings, layout]);
 
-  const ready = selected.filter((l) => rendered.has(keyOf(l)));
-  const pages = layout === 'compare' ? [] : chunk(ready, geom.perPage);
+  const modes = modesFor(layout);
+  const isReady = (l: LabelItem): boolean => modes.every((m) => rendered.has(rkey(l, m)));
+  const ready = selected.filter(isReady);
+
+  let entries: Entry[] = [];
+  if (layout === 'mix') {
+    // Per item: right column A then D, left column B then P; one row per unit.
+    const byCode = new Map<string, LabelItem[]>();
+    for (const l of ready) byCode.set(l.code, [...(byCode.get(l.code) ?? []), l]);
+    for (const ls of byCode.values()) {
+      ls.sort((a, b) => UNIT_ORDER.indexOf(a.unit) - UNIT_ORDER.indexOf(b.unit));
+      for (const [d1, d2] of MIX_PAIRS) for (const l of ls) entries.push({ l, design: d1 }, { l, design: d2 });
+    }
+  } else if (layout !== 'compare') {
+    entries = ready.map((l) => ({ l, design: layout }));
+  }
+  const pages = chunk(entries, geom.perPage);
+
   const counts: Record<Verdict, number> = { ok: 0, fixed: 0, plain: 0, fail: 0 };
   for (const l of selected) {
-    const r = rendered.get(keyOf(l));
+    const r = rendered.get(rkey(l, modes[0]!));
     if (r) counts[r.verdict] += 1;
   }
-  const failed = selected.filter((l) => rendered.get(keyOf(l))?.verdict === 'fail');
+  const failed = selected.filter((l) => modes.some((m) => rendered.get(rkey(l, m))?.verdict === 'fail'));
 
   async function generate(): Promise<void> {
     stopRef.current = false;
-    const todo = selected.filter((l) => !rendered.has(keyOf(l)));
+    const todo: Array<[LabelItem, Mode]> = [];
+    for (const l of selected) for (const m of modes) if (!rendered.has(rkey(l, m))) todo.push([l, m]);
     setProgress({ done: 0, total: todo.length });
     for (let i = 0; i < todo.length; i += 1) {
       if (stopRef.current) break;
-      const l = todo[i]!;
-      const r = await renderLabel(l);
-      setRendered((m) => new Map(m).set(keyOf(l), r));
+      const [l, m] = todo[i]!;
+      const r = await renderLabel(l, m);
+      setRendered((map) => new Map(map).set(rkey(l, m), r));
       setProgress({ done: i + 1, total: todo.length });
       await new Promise<void>((res) => window.setTimeout(res, 0));
     }
     setProgress(null);
   }
 
+  useEffect(() => {
+    if (!autoRun || !manifest || !fontsReady || progress) return;
+    setAutoRun(false);
+    void generate().then(() => {
+      window.setTimeout(() => {
+        document.body.dataset.labelsReady = '1';
+      }, 500);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun, manifest, fontsReady]);
+
   const set = (patch: Partial<Settings>): void => setSettings((s) => ({ ...s, ...patch }));
 
   function squareLabel(l: LabelItem) {
-    const url = rendered.get(keyOf(l))?.url;
+    const url = rendered.get(rkey(l, 'img'))?.url;
     return (
       <div className="label" key={keyOf(l)}>
         {url && <img src={url} alt={l.payload} />}
@@ -232,8 +286,8 @@ export function LabelsApp() {
   }
 
   const rack = (l: LabelItem, design: RackDesign) => (
-    <div className="rack-cell" key={keyOf(l)}>
-      <RackLabel design={design} d={toRack(l)} qrUrl={rendered.get(keyOf(l))?.url} />
+    <div className="rack-cell" key={`${keyOf(l)}|${design}`}>
+      <RackLabel design={design} d={toRack(l)} qrUrl={rendered.get(rkey(l, modeOf(design)))?.url} photo={l.photo} />
     </div>
   );
 
@@ -262,6 +316,8 @@ export function LabelsApp() {
                   {d.title}
                 </option>
               ))}
+              <option value="P">الرمز العادي + صورة واضحة (من الاقتراحات السابقة)</option>
+              <option value="mix">صفحة تجربة: أ + ب + د + الرمز العادي مع الصورة</option>
               <option value="square">مربع صغير: الرمز فقط + نص تحته</option>
             </select>
           </label>
@@ -357,7 +413,7 @@ export function LabelsApp() {
       {fontsReady &&
         pages.map((page, pi) => (
           <section className={`sheet ${layout === 'square' ? 'squares' : 'racks'}`} key={pi}>
-            {page.map((l) => (layout === 'square' ? squareLabel(l) : rack(l, layout as RackDesign)))}
+            {page.map((e) => (e.design === 'square' ? squareLabel(e.l) : rack(e.l, e.design)))}
           </section>
         ))}
     </div>
@@ -409,9 +465,10 @@ function css(s: Settings, g: { labelW: number; labelH: number; cols: number }): 
 
   @media print {
     .no-print { display: none !important; }
-    .labels-root { background: #fff; padding: 0; }
+    .labels-root { background: #fff; padding: 0; min-height: 0; }
     .cmp-wrap { display: none; }
     .sheet { margin: 0; box-shadow: none; break-after: page; page-break-after: always; }
+    .sheet:last-child { break-after: auto; page-break-after: auto; }
     .rack-cell, .rack-cell svg, .label, .label img { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }`;
 }
